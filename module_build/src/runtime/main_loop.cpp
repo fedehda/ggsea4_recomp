@@ -66,6 +66,8 @@ int main(int argc, char** argv) {
     bool cli_test_codec = false;
     bool cli_legacy_renderer = false;
     u32 cli_dump_every = 0;
+    u32 cli_dump_range_start = 0;
+    u32 cli_dump_range_end = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -89,6 +91,9 @@ int main(int argc, char** argv) {
             cli_verbose = true;
         } else if (std::strcmp(argv[i], "--dump-every") == 0 && i + 1 < argc) {
             cli_dump_every = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--dump-range") == 0 && i + 2 < argc) {
+            cli_dump_range_start = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
+            cli_dump_range_end = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--audit-dolphin-shaders") == 0) {
             cli_audit_dolphin_shaders = true;
         } else if (std::strcmp(argv[i], "--auto-skip") == 0) {
@@ -168,6 +173,8 @@ int main(int argc, char** argv) {
     rctx.test_move = cli_test_move;
     rctx.test_codec = cli_test_codec;
     rctx.dump_frame_interval = cli_dump_every;
+    rctx.dump_range_start = cli_dump_range_start;
+    rctx.dump_range_end = cli_dump_range_end;
     render_device.SetAuditDolphinShaders(cli_audit_dolphin_shaders);
     render_device.SetUseDolphinPipeline(!cli_legacy_renderer);
     std::printf("[GFX] Renderizador activo: %s\n",
@@ -437,7 +444,7 @@ int main(int argc, char** argv) {
 #else
         cpu.timebase += 1000;
 #endif
-        total_blocks += 256;
+        total_blocks += 1024;
         if ((total_blocks & 0xFFFFFu) == 0) {
             u32 cur_ctx = mem_read32(&cpu, 0x800000D4u);
             u32 cur_th = mem_read32(&cpu, 0x800000E4u);
@@ -473,7 +480,7 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
         }
 
-        if (!mod_run_blocks(&cpu, 256) && cpu.exception == 0) {
+        if (!mod_run_blocks(&cpu, 1024) && cpu.exception == 0) {
             // If we reach an out-of-table address or null callback, return to caller (LR)
             if (cpu.lr != 0 && cpu.pc != cpu.lr) {
                 cpu.pc = cpu.lr;

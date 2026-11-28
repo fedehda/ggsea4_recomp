@@ -189,6 +189,8 @@ private:
         uint8_t format = 0;
         uint8_t pal_format = 0;
         uint32_t pal_offset = 0;
+        uint32_t tmem_even = 0;
+        uint64_t tlut_hash = 0;
         bool operator==(const RamTexKey&) const = default;
     };
 
@@ -203,6 +205,8 @@ private:
             mix((static_cast<uint64_t>(k.width) << 16) | k.height);
             mix((static_cast<uint64_t>(k.format) << 8) | k.pal_format);
             mix(k.pal_offset);
+            mix(k.tmem_even);
+            mix(k.tlut_hash);
             return static_cast<size_t>(h);
         }
     };
@@ -214,6 +218,8 @@ private:
         int tex_mode = 0;
         bool uploaded = false;
         uint32_t last_frame_checked = 0;
+        uint64_t last_tmem_gen = 0;
+        uint64_t last_invalidate_gen = 0;
         uint32_t last_mode0 = 0xFFFFFFFFu;
         int last_tex_mode = -1;
     };
@@ -284,11 +290,19 @@ private:
 
     uint64_t SampleRamSignature(uint32_t addr) const {
         const std::uint8_t* ptr = ResolveMemoryAddress(addr, 1024u);
-        if (!ptr) ptr = ResolveMemoryAddress(addr, 64u);
+        size_t len = 1024u;
+        if (!ptr) {
+            ptr = ResolveMemoryAddress(addr, 64u);
+            len = 64u;
+        }
         if (!ptr) return 0ull;
         uint64_t h = 14695981039346656037ull;
-        for (size_t i = 0; i < 64u; ++i) {
-            h ^= ptr[i];
+        const size_t words = len / 8u;
+        const size_t stride = (words >= 32u) ? (words / 16u) : 1u;
+        for (size_t i = 0; i < words; i += stride) {
+            uint64_t v = 0;
+            std::memcpy(&v, ptr + i * 8u, sizeof(v));
+            h ^= v;
             h *= 1099511628211ull;
         }
         return h;
@@ -326,20 +340,13 @@ private:
         if (!ptr || size == 0) return 0ull;
         uint64_t h = 14695981039346656037ull ^ static_cast<uint64_t>(size);
         h *= 1099511628211ull;
-        constexpr size_t NUM_SAMPLES = 16;
-        if (size >= NUM_SAMPLES * 8u) {
-            const size_t step = (size - 8u) / (NUM_SAMPLES - 1u);
-            for (size_t i = 0; i < NUM_SAMPLES; ++i) {
-                uint64_t val = 0;
-                std::memcpy(&val, ptr + i * step, sizeof(val));
-                h ^= val;
-                h *= 1099511628211ull;
-            }
-        } else if (size >= 8u) {
+        if (size <= 4096u) {
+            // Full hash for small/dynamic font & credit textures (<= 4 KB)
             const size_t words = size / 8u;
-            const uint64_t* wptr = reinterpret_cast<const uint64_t*>(ptr);
             for (size_t i = 0; i < words; ++i) {
-                h ^= wptr[i];
+                uint64_t val = 0;
+                std::memcpy(&val, ptr + i * 8u, sizeof(val));
+                h ^= val;
                 h *= 1099511628211ull;
             }
             for (size_t i = words * 8u; i < size; ++i) {
@@ -347,8 +354,13 @@ private:
                 h *= 1099511628211ull;
             }
         } else {
-            for (size_t i = 0; i < size; ++i) {
-                h ^= ptr[i];
+            // Dense 64-probe (512B) strided hash for large textures/video planes
+            constexpr size_t NUM_SAMPLES = 64u;
+            const size_t step = (size - 8u) / (NUM_SAMPLES - 1u);
+            for (size_t i = 0; i < NUM_SAMPLES; ++i) {
+                uint64_t val = 0;
+                std::memcpy(&val, ptr + i * step, sizeof(val));
+                h ^= val;
                 h *= 1099511628211ull;
             }
         }
@@ -428,6 +440,8 @@ private:
     uint32_t m_draws_since_clear = 0;
     uint32_t m_zero_draw_xfb_streak = 0;
     bool m_efb_has_displayable_frame = false;
+    bool m_uninit_cam_frame = false;
+    bool m_had_valid_3d_this_frame = false;
     bool m_video_frame_captured = false;
     bool m_new_video_frame_captured = false;
     bool m_xfb_copied_this_frame = false;
@@ -442,6 +456,7 @@ private:
     struct StageTexCacheEntry {
         uint32_t frame = 0;
         uint64_t tmem_gen = 0;
+        uint64_t invalidate_gen = 0;
         uint32_t mode0 = 0;
         uint32_t image0 = 0;
         uint32_t tmem_even = 0;
@@ -489,6 +504,18 @@ private:
     bool m_ps_ubo_valid = false;
     GLsizeiptr m_vs_ubo_cap = 0;
     GLsizeiptr m_ps_ubo_cap = 0;
+    uint8_t* m_vs_ubo_mapped = nullptr;
+    uint8_t* m_ps_ubo_mapped = nullptr;
+    size_t m_vs_ubo_cursor = 0;
+    size_t m_ps_ubo_cursor = 0;
+    size_t m_vs_ubo_bound_off = 0;
+    size_t m_ps_ubo_bound_off = 0;
+    GLsizeiptr m_vs_ubo_bound_sz = 0;
+    GLsizeiptr m_ps_ubo_bound_sz = 0;
+    size_t m_ubo_align = 256;
+    static constexpr size_t UBO_RING_Q_BYTES = 4u * 1024u * 1024u; // 4 MB x 4 = 16 MB ring
+    std::array<GLsync, 4> m_vs_ubo_fences{};
+    std::array<GLsync, 4> m_ps_ubo_fences{};
     std::unordered_map<uint64_t, GLuint> m_dolphin_vs_cache;
     std::unordered_map<uint64_t, GLuint> m_dolphin_ps_cache;
     std::unordered_map<DolphinProgramKey, GLuint, DolphinProgramKeyHash> m_dolphin_prog_cache;
@@ -699,6 +726,7 @@ private:
     PFNGLTEXSUBIMAGE3DPROC m_glTexSubImage3D = nullptr;
     PFNGLFRAMEBUFFERTEXTURELAYERPROC m_glFramebufferTextureLayer = nullptr;
     PFNGLBINDBUFFERBASEPROC m_glBindBufferBase = nullptr;
+    PFNGLBINDBUFFERRANGEPROC m_glBindBufferRange = nullptr;
     PFNGLVERTEXATTRIBIPOINTERPROC m_glVertexAttribIPointer = nullptr;
 #endif
 };

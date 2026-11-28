@@ -320,25 +320,37 @@ HookResult handle_codec_and_mgso_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u
     }
     if (address == 0x7F0FEAC4u) {
         // Non-destructive guard for ring-buffer scan (0x7F0FEA64..0x7F0FEB50):
-        // only break if the header shows size 0 (!= 255) or if stalled >64 yields in the same frame/LR/pool.
-        static u32 s_last_r27 = 0u, s_last_lr = 0u, s_last_frame = 0u, s_yields = 0u;
-        if (cpu->gpr[27] == s_last_r27 && cpu->lr == s_last_lr && rctx->frame_count == s_last_frame) {
-            ++s_yields;
+        // Note: cpu->lr is always 0x7F0FEA94 (return from mutex lock), so key on
+        // (pool=r27, block_type=r28, frame) and detect actual stuck pointers (same r6)
+        // rather than aborting legitimate multi-caller/large-ring scans after 64 hops.
+        static u32 s_last_r27 = 0u, s_last_r28 = 0u, s_last_r6 = 0u, s_last_frame = 0u;
+        static u32 s_same_r6 = 0u, s_hops = 0u;
+        if (cpu->gpr[27] == s_last_r27 && cpu->gpr[28] == s_last_r28 && rctx->frame_count == s_last_frame) {
+            ++s_hops;
+            if (cpu->gpr[6] == s_last_r6) {
+                ++s_same_r6;
+            } else {
+                s_same_r6 = 1u;
+                s_last_r6 = cpu->gpr[6];
+            }
         } else {
-            s_yields = 1u;
+            s_hops = 1u;
+            s_same_r6 = 1u;
             s_last_r27 = cpu->gpr[27];
-            s_last_lr = cpu->lr;
+            s_last_r28 = cpu->gpr[28];
+            s_last_r6 = cpu->gpr[6];
             s_last_frame = rctx->frame_count;
         }
-        u32 blk_hdr = mem_read32(cpu, cpu->gpr[6]);
-        u32 blk_sz = mem_read32(cpu, cpu->gpr[6] + 4u);
-        if ((blk_hdr != 255u && blk_sz == 0u) || s_yields > 64u) {
+        const u32 blk_hdr = mem_read32(cpu, cpu->gpr[6]);
+        const u32 blk_sz = mem_read32(cpu, cpu->gpr[6] + 4u);
+        if ((blk_hdr != 255u && blk_sz == 0u) || s_same_r6 > 4u || s_hops > 4096u) {
             static int s_rg_logs = 0;
             if (rctx->verbose_logging || ++s_rg_logs <= 10) {
-                std::printf("[RING-GUARD] Break 0x7F0FEAC4 blk=0x%08X hdr=0x%X sz=0x%X yields=%u LR=0x%08X\n",
-                            cpu->gpr[6], blk_hdr, blk_sz, s_yields, cpu->lr);
+                std::printf("[RING-GUARD] Break 0x7F0FEAC4 blk=0x%08X hdr=0x%X sz=0x%X type=%u hops=%u same=%u\n",
+                            cpu->gpr[6], blk_hdr, blk_sz, cpu->gpr[28], s_hops, s_same_r6);
             }
-            s_yields = 0u;
+            s_hops = 0u;
+            s_same_r6 = 0u;
             cpu->gpr[31] = 0u;
             cpu->pc = 0x7F0FEB54u;
             return HookResult::ReturnTrue;
@@ -355,9 +367,18 @@ HookResult handle_codec_and_mgso_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u
         return HookResult::ReturnFalse;
     }
     if (address == 0x7F017838u) {
-        rctx->active_stream_actor = cpu->gpr[3];
-        // Clear audio DMA pre-roll wait flag so stream actor broadcasts PLAY (1) and STOP/SKIP (0) messages natively
+        // 0x7F017838 is StreamActor destructor (fn_1_F74C): never store freed actor as active!
+        if (rctx->active_stream_actor == cpu->gpr[3]) {
+            rctx->active_stream_actor = 0u;
+        }
         mem_write32(cpu, 0x7F4A4B40u, 0u);
+        return HookResult::ReturnFalse;
+    }
+    if (address == 0x7F01799Cu) {
+        // 0x7F01799C is StreamActor active reading state (fn_1_F8B0).
+        rctx->active_stream_actor = cpu->gpr[3];
+        mem_write32(cpu, 0x7F4A4B40u, 0u);
+        return HookResult::ReturnFalse;
     }
     if (address == 0x7F017934u) {
         rctx->active_stream_actor = cpu->gpr[3];
@@ -383,6 +404,12 @@ HookResult handle_codec_and_mgso_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u
         // AudioChild_StoppingAct: retire any matching HLE voice slot immediately and complete stop-ack (+180=1)
         // so native GV_DestroyActor (0x7F3C8210) frees the Heap 2 buffer (+200) and decrements StreamActor+32.
         const u32 actor = cpu->gpr[3];
+        for (auto& ac : rctx->audio_children) {
+            if (ac.actor == actor) {
+                ac = {};
+                break;
+            }
+        }
         if (actor != 0u && mem_read32(cpu, actor + 180u) == 0u) {
             const u32 vid = mem_read32(cpu, actor + 68u);
             if (vid != 0u) {
@@ -410,7 +437,7 @@ HookResult handle_codec_and_mgso_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u
     }
     if (address == 0x7F01893Cu) {
         // DSPAddTask (0x80038190) is HLE without real ADPCM packet consumption: simulate drain at
-        // real bitrate (~18.3 KB/s Codec mono 16kHz / ~36.6 KB/s stereo) so the ring buffer is not emptied instantly.
+        // real bitrate (~9.1 KB/s Codec mono 16kHz / ~36.6 KB/s stereo) per AudioChildActor slot.
         const u32 actor = cpu->gpr[3];
         if (actor == 0u) {
             return HookResult::ReturnFalse;
@@ -418,57 +445,62 @@ HookResult handle_codec_and_mgso_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u
         const u32 eof_flag = mem_read32(cpu, actor + 176u);
         const u32 stop_flag = mem_read32(cpu, actor + 180u);
         const u32 queued = mem_read32(cpu, actor + 188u);
-        if (actor != rctx->audio_child_actor) {
-            rctx->audio_child_actor = actor;
-            rctx->audio_child_last_frame = rctx->frame_count;
-            rctx->audio_child_last_queued = queued;
-            rctx->audio_child_byte_rem = 0.0;
+        GfxRuntimeContext::AudioChildDrainState* ac = nullptr;
+        for (auto& slot : rctx->audio_children) {
+            if (slot.actor == actor) { ac = &slot; break; }
+        }
+        if (!ac) {
+            GfxRuntimeContext::AudioChildDrainState* oldest = &rctx->audio_children[0];
+            for (auto& slot : rctx->audio_children) {
+                if (slot.actor == 0u) { oldest = &slot; break; }
+                if (slot.last_frame < oldest->last_frame) oldest = &slot;
+            }
+            ac = oldest;
+            ac->actor = actor;
+            ac->last_frame = rctx->frame_count;
+            ac->last_queued = queued;
+            ac->byte_rem = 0.0;
         }
         if (stop_flag != 0u) {
             if (queued != 0u) {
                 mem_write32(cpu, actor + 188u, 0u);
             }
-            rctx->audio_child_last_queued = 0u;
-            rctx->audio_child_byte_rem = 0.0;
-            rctx->audio_child_last_frame = rctx->frame_count;
-        } else if (queued > 0u && rctx->frame_count > rctx->audio_child_last_frame) {
-            if (queued < rctx->audio_child_last_queued) {
-                rctx->audio_child_last_queued = queued;
-                rctx->audio_child_last_frame = rctx->frame_count;
+            ac->last_queued = 0u;
+            ac->byte_rem = 0.0;
+            ac->last_frame = rctx->frame_count;
+        } else if (queued > 0u && rctx->frame_count > ac->last_frame) {
+            if (queued < ac->last_queued) {
+                ac->last_queued = queued;
+                ac->last_frame = rctx->frame_count;
             } else {
-                const u32 df = std::min<u32>(rctx->frame_count - rctx->audio_child_last_frame, 10u);
+                const u32 df = std::min<u32>(rctx->frame_count - ac->last_frame, 10u);
                 // 4-bit GC DSP ADPCM: 16 kHz mono Codec = 9143 B/s (16000*8/14), 32 kHz stereo cutscene = 36571 B/s
                 const double bpf = rctx->codec_active ? (9142.86 / 59.940059) : (36571.43 / 59.940059);
-                rctx->audio_child_byte_rem += bpf * static_cast<double>(df);
-                const u32 drain = static_cast<u32>(rctx->audio_child_byte_rem);
-                rctx->audio_child_byte_rem -= static_cast<double>(drain);
+                ac->byte_rem += bpf * static_cast<double>(df);
+                const u32 drain = static_cast<u32>(ac->byte_rem);
+                ac->byte_rem -= static_cast<double>(drain);
                 const u32 new_q = (drain >= queued) ? 0u : (queued - drain);
                 mem_write32(cpu, actor + 188u, new_q);
-                rctx->audio_child_last_queued = new_q;
-                rctx->audio_child_last_frame = rctx->frame_count;
+                ac->last_queued = new_q;
+                ac->last_frame = rctx->frame_count;
             }
         } else if (eof_flag != 0u && queued == 0u && stop_flag == 0u) {
             // Do not retire the audio voice while a sibling SubtitleActor (0x7F191FB4) on the active
-            // StreamActor is still displaying subtitles — otherwise 0x8027DD98 clears to 0 and
-            // SubtitleActor falls back to StreamActor+56 (which is 0 while Codec pauses GV_PauseLevel).
+            // StreamActor is still displaying subtitles. Walk the proper sibling chain (node+40).
             const u32 st = rctx->active_stream_actor;
             if (st >= 0x80000000u && st < 0x81800000u) {
                 const u32 st_act = mem_read32(cpu, st + 4u);
-                if (st_act == 0x7F017934u || st_act == 0x7F017838u) {
-                    const u32 head = mem_read32(cpu, st + 32u);
+                if (st_act == 0x7F017934u || st_act == 0x7F01799Cu) {
                     bool subtitle_alive = false;
-                    auto check_sub = [&](u32 node) {
-                        if (node >= 0x80000000u && node < 0x81800000u && node != actor) {
-                            if (mem_read32(cpu, node + 4u) == 0x7F191FB4u) {
-                                subtitle_alive = true;
-                            }
+                    u32 node = mem_read32(cpu, st + 32u);
+                    for (u32 steps = 0u; steps < 16u && node >= 0x80000000u && node < 0x81800000u; ++steps) {
+                        if (node != actor && mem_read32(cpu, node + 4u) == 0x7F191FB4u) {
+                            subtitle_alive = true;
+                            break;
                         }
-                    };
-                    check_sub(head);
-                    if (!subtitle_alive && head >= 0x80000000u && head < 0x81800000u) {
-                        for (u32 off = 0u; off <= 44u; off += 4u) {
-                            check_sub(mem_read32(cpu, head + off));
-                        }
+                        const u32 next = mem_read32(cpu, node + 40u);
+                        if (next == node) break;
+                        node = next;
                     }
                     if (subtitle_alive) {
                         return HookResult::ReturnFalse;
@@ -588,14 +620,18 @@ HookResult handle_codec_and_mgso_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u
         return HookResult::ReturnFalse;
     }
     if (address == 0x7F017E90u) {
-        if (mem_read32(cpu, 0x8027DD98u) == 0u) {
-            rctx->audio_stream_active = false;
-            rctx->audio_stream_wait_polls = 0u;
-            rctx->audio_stream_last_id = 0u;
-            rctx->audio_stream_accum_ms = 0.0;
-            rctx->audio_stream_last_ms = 0u;
-            retire_stale_stream_voices(cpu, rctx);
+        // Stream Stop (fn_1_FDA4): unconditionally retire HLE stream/voice state so
+        // cutscene skip -> Codec transition never deadlocks on stale 0x8027DD98 / voices.
+        if (mem_read32(cpu, 0x8027DD98u) != 0u) {
+            cleanup_stale_vorbis_decoder(cpu, rctx);
+            mem_write32(cpu, 0x8027DD98u, 0u);
         }
+        rctx->audio_stream_active = false;
+        rctx->audio_stream_wait_polls = 0u;
+        rctx->audio_stream_last_id = 0u;
+        rctx->audio_stream_accum_ms = 0.0;
+        rctx->audio_stream_last_ms = 0u;
+        retire_stale_stream_voices(cpu, rctx);
         if (rctx->test_codec || rctx->verbose_logging) {
             std::printf("[CODEC-CLOSE-VOX] 0x7F017E90 f=%u r3=0x%08X v69e4=0x%08X LR=0x%08X\n",
                         rctx->frame_count, cpu->gpr[3], mem_read32(cpu, 0x8027DD98u), cpu->lr);

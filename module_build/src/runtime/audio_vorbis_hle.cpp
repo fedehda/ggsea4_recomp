@@ -207,28 +207,31 @@ HookResult handle_audio_vorbis_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u32
     }
     if (address == 0x800569E4u) {
         if (mem_read32(cpu, 0x8027DD98u) != 0u) {
-            // Wait-for-stream-idle barriers (0x7F18F124 stream opener / 0x7F198034 stage transition)
-            // must not deadlock forever when DSP ADPCM consumption is HLE-bypassed.
-            if (cpu->lr == 0x7F18F124u || cpu->lr == 0x7F198034u) {
-                if (++rctx->audio_stream_wait_polls >= 4u) {
-                    cleanup_stale_vorbis_decoder(cpu, rctx);
-                    mem_write32(cpu, 0x8027DD98u, 0u);
-                    rctx->audio_stream_active = false;
-                    rctx->audio_stream_last_id = 0u;
-                    rctx->audio_stream_accum_ms = 0.0;
-                    rctx->audio_stream_last_ms = 0u;
-                    rctx->audio_stream_wait_polls = 0u;
-                    retire_stale_stream_voices(cpu, rctx);
-                    if (rctx->test_codec || rctx->verbose_logging) {
-                        std::printf("[AUDIO-HLE] Cleared 0x8027DD98 at wait barrier LR=0x%08X f=%u\n",
-                                    cpu->lr, rctx->frame_count);
-                    }
+            // Do not cut off live Codec dialogue playback (0x7F191E98 polls IsStreamPlaying while audio is active).
+            if (cpu->lr == 0x7F191E98u && rctx->audio_stream_active) {
+                return HookResult::ReturnFalse;
+            }
+            // Wait-for-stream-idle barriers (0x7F18F124 stream opener / 0x7F198034 stage transition
+            // / cutscene-to-Codec handoff) must not deadlock forever when DSP ADPCM is HLE-bypassed.
+            const u32 threshold = (cpu->lr == 0x7F18F124u || cpu->lr == 0x7F198034u || !rctx->audio_stream_active) ? 4u : 30u;
+            if (++rctx->audio_stream_wait_polls >= threshold) {
+                cleanup_stale_vorbis_decoder(cpu, rctx);
+                mem_write32(cpu, 0x8027DD98u, 0u);
+                rctx->audio_stream_active = false;
+                rctx->audio_stream_last_id = 0u;
+                rctx->audio_stream_accum_ms = 0.0;
+                rctx->audio_stream_last_ms = 0u;
+                rctx->audio_stream_wait_polls = 0u;
+                retire_stale_stream_voices(cpu, rctx);
+                if (rctx->test_codec || rctx->verbose_logging) {
+                    std::printf("[AUDIO-HLE] Cleared 0x8027DD98 at wait barrier LR=0x%08X f=%u\n",
+                                cpu->lr, rctx->frame_count);
                 }
             }
         }
         return HookResult::ReturnFalse;
     }
-    if (address == 0x800501FCu || (address == 0x80050B54u && cpu->gpr[4] == 0u)) {
+    if (address == 0x800501FCu || address == 0x80050B54u) {
         sync_hle_voices(cpu, rctx);
         const u32 arg = cpu->gpr[3];
         const u32 req_f = (rctx->frame_count > 0u) ? rctx->frame_count : 1u;
@@ -380,7 +383,7 @@ HookResult handle_audio_vorbis_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u32
         if (cpu->lr == 0x7F2DE140u || cpu->lr == 0x7F2DE1D0u) {
             return HookResult::ReturnFalse;
         }
-        if (cpu->gpr[4] == 0u && mem_read32(cpu, 0x8027DD98u) != 0u) {
+        if (cpu->gpr[3] != 0u && cpu->gpr[4] == 0u && mem_read32(cpu, 0x8027DD98u) != 0u) {
             const u32 stream = cpu->gpr[3];
             if (stream != rctx->audio_stream_last_id) {
                 if (rctx->no_area01a_skip) {

@@ -270,10 +270,18 @@ void update_pad_input(GfxRuntimeContext* rctx) {
         btn |= 0x1100u; // START + A (Codec in GameCube MGS:TTS) in area01a
     }
 
-    // 2. Native support for Xbox / DirectInput / Steam Input Gamepads (Polling slots 0..3)
+    // 2. Native support for Xbox / DirectInput / Steam Input Gamepads (cached active slot; re-probe disconnected every 120f)
     init_xinput();
     if (fn_xinput_get_state) {
-        for (DWORD user_idx = 0; user_idx < 4; ++user_idx) {
+        static int s_xinput_slot = -1;
+        static u32 s_xinput_last_probe = 0u;
+        const bool should_probe = (s_xinput_slot < 0) &&
+            (s_xinput_last_probe == 0u || rctx->frame_count >= s_xinput_last_probe + 120u);
+        const DWORD start_idx = (s_xinput_slot >= 0) ? static_cast<DWORD>(s_xinput_slot) : 0u;
+        const DWORD end_idx = (s_xinput_slot >= 0) ? static_cast<DWORD>(s_xinput_slot + 1) : (should_probe ? 4u : 0u);
+        if (should_probe) s_xinput_last_probe = (rctx->frame_count > 0u) ? rctx->frame_count : 1u;
+        bool connected = false;
+        for (DWORD user_idx = start_idx; user_idx < end_idx; ++user_idx) {
             #pragma pack(push, 1)
             struct {
                 DWORD dwPacketNumber;
@@ -289,6 +297,8 @@ void update_pad_input(GfxRuntimeContext* rctx) {
             } xs = {};
             #pragma pack(pop)
             if (fn_xinput_get_state(user_idx, &xs) == 0) { // ERROR_SUCCESS
+                s_xinput_slot = static_cast<int>(user_idx);
+                connected = true;
                 WORD xb = xs.Gamepad.wButtons;
                 if (xb & 0x0010u) btn |= 0x1000u; // START
                 if (xb & 0x1000u) btn |= 0x0100u; // A (Confirmar)
@@ -315,6 +325,10 @@ void update_pad_input(GfxRuntimeContext* rctx) {
                 if (std::abs(xs.Gamepad.sThumbRY) > 6000) ssy = static_cast<s8>(xs.Gamepad.sThumbRY / 256);
                 break; // Mando detectado
             }
+        }
+        if (s_xinput_slot >= 0 && !connected) {
+            s_xinput_slot = -1;
+            s_xinput_last_probe = rctx->frame_count;
         }
     }
 
@@ -494,6 +508,12 @@ void present_frame(CPUState* cpu, GfxRuntimeContext* rctx) {
                 std::snprintf(efb_shot, sizeof(efb_shot), "efb_frame_%u.bmp", rctx->frame_count);
                 rctx->render_device->SaveEfbToBmp(efb_shot);
             }
+        }
+        if (rctx->dump_range_start > 0 && rctx->frame_count >= rctx->dump_range_start &&
+            rctx->frame_count <= rctx->dump_range_end) {
+            char pshot[128];
+            std::snprintf(pshot, sizeof(pshot), "scratch/dump_frame_%u.bmp", rctx->frame_count);
+            save_frame_to_bmp(pshot, rctx->client_width, rctx->client_height);
         }
         if (rctx->dump_frame_interval > 0 && rctx->codec_active && rctx->codec_start_frame > 0 &&
             (rctx->frame_count >= rctx->codec_start_frame) &&

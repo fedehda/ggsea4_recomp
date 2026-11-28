@@ -287,21 +287,18 @@ HookResult handle_dvd_card_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u32 add
                 bool is_vox   = (finfo == 0x7F4A33D0u || it->second.find("vox.dat")   != std::string::npos);
 
                 if (is_codec) {
-                    rctx->codec_active = true;
                     ++rctx->codec_read_count;
-                    if (rctx->codec_start_frame == 0) rctx->codec_start_frame = rctx->frame_count;
-                    std::printf("\n============================================================\n");
-                    std::printf("[CODEC-EVENT] CARGANDO DATOS DE CODEC (codec.dat)! frame=%u off=0x%X len=%d\n",
-                                rctx->frame_count, offset, length);
-                    std::printf("============================================================\n\n");
+                    if (rctx->verbose_logging) {
+                        std::printf("[CODEC-EVENT] CARGANDO DATOS DE CODEC (codec.dat)! frame=%u off=0x%X len=%d\n",
+                                    rctx->frame_count, offset, length);
+                    }
                 }
                 if (is_face) {
-                    rctx->codec_active = true;
                     ++rctx->face_read_count;
-                    std::printf("\n============================================================\n");
-                    std::printf("[CODEC-FACE] CARGANDO RETRATOS FACIALES (face.dat)! frame=%u off=0x%X len=%d\n",
-                                rctx->frame_count, offset, length);
-                    std::printf("============================================================\n\n");
+                    if (rctx->verbose_logging) {
+                        std::printf("[CODEC-FACE] CARGANDO RETRATOS FACIALES (face.dat)! frame=%u off=0x%X len=%d\n",
+                                    rctx->frame_count, offset, length);
+                    }
                 }
                 if (is_vox) {
                     ++rctx->vox_read_count;
@@ -391,21 +388,18 @@ HookResult handle_dvd_card_hooks(CPUState* cpu, GfxRuntimeContext* rctx, u32 add
                 bool is_vox   = (finfo == 0x7F4A33D0u || it->second.find("vox.dat")   != std::string::npos);
 
                 if (is_codec) {
-                    rctx->codec_active = true;
                     ++rctx->codec_read_count;
-                    if (rctx->codec_start_frame == 0) rctx->codec_start_frame = rctx->frame_count;
-                    std::printf("\n============================================================\n");
-                    std::printf("[CODEC-EVENT] CARGANDO DATOS DE CODEC (codec.dat)! frame=%u off=0x%X len=%d\n",
-                                rctx->frame_count, offset, length);
-                    std::printf("============================================================\n\n");
+                    if (rctx->verbose_logging) {
+                        std::printf("[CODEC-EVENT] CARGANDO DATOS DE CODEC (codec.dat)! frame=%u off=0x%X len=%d\n",
+                                    rctx->frame_count, offset, length);
+                    }
                 }
                 if (is_face) {
-                    rctx->codec_active = true;
                     ++rctx->face_read_count;
-                    std::printf("\n============================================================\n");
-                    std::printf("[CODEC-FACE] CARGANDO RETRATOS FACIALES (face.dat)! frame=%u off=0x%X len=%d\n",
-                                rctx->frame_count, offset, length);
-                    std::printf("============================================================\n\n");
+                    if (rctx->verbose_logging) {
+                        std::printf("[CODEC-FACE] CARGANDO RETRATOS FACIALES (face.dat)! frame=%u off=0x%X len=%d\n",
+                                    rctx->frame_count, offset, length);
+                    }
                 }
                 if (is_vox) {
                     ++rctx->vox_read_count;

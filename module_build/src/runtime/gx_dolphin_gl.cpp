@@ -61,6 +61,14 @@ void Ggsea4RenderDevice::ShutdownGlResources() {
             m_glDeleteSync(m_dolphin_vbo_fences[q]);
             m_dolphin_vbo_fences[q] = nullptr;
         }
+        if (m_vs_ubo_fences[q] && m_glDeleteSync) {
+            m_glDeleteSync(m_vs_ubo_fences[q]);
+            m_vs_ubo_fences[q] = nullptr;
+        }
+        if (m_ps_ubo_fences[q] && m_glDeleteSync) {
+            m_glDeleteSync(m_ps_ubo_fences[q]);
+            m_ps_ubo_fences[q] = nullptr;
+        }
     }
     if (m_dolphin_vbo && m_glDeleteBuffers) {
         m_glDeleteBuffers(1, &m_dolphin_vbo);
@@ -327,6 +335,7 @@ void Ggsea4RenderDevice::InitGlResources() {
     m_glTexSubImage3D = reinterpret_cast<PFNGLTEXSUBIMAGE3DPROC>(load_proc("glTexSubImage3D"));
     m_glFramebufferTextureLayer = reinterpret_cast<PFNGLFRAMEBUFFERTEXTURELAYERPROC>(load_proc("glFramebufferTextureLayer"));
     m_glBindBufferBase = reinterpret_cast<PFNGLBINDBUFFERBASEPROC>(load_proc("glBindBufferBase"));
+    m_glBindBufferRange = reinterpret_cast<PFNGLBINDBUFFERRANGEPROC>(load_proc("glBindBufferRange"));
     m_glVertexAttribIPointer = reinterpret_cast<PFNGLVERTEXATTRIBIPOINTERPROC>(load_proc("glVertexAttribIPointer"));
     if (m_glGenVertexArrays && m_glBindVertexArray) {
         m_glGenVertexArrays(1, &m_vao);
@@ -477,18 +486,48 @@ void Ggsea4RenderDevice::InitGlResources() {
             m_glBindVertexArray(m_vao);
         }
 
-        if (m_glBufferData && m_glBindBufferBase) {
+        if ((m_glBufferData || can_persist) && m_glBindBufferBase) {
+            GLint align = 256;
+            glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
+            m_ubo_align = static_cast<size_t>(std::max<GLint>(align, 64));
+            const bool can_persist_ubo = can_persist && (m_glBindBufferRange != nullptr);
+            const GLsizeiptr ring_bytes = static_cast<GLsizeiptr>(UBO_RING_Q_BYTES * 4u);
+            const GLbitfield ubo_flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+
             m_glGenBuffers(1, &m_vs_ubo);
             m_glBindBuffer(GL_UNIFORM_BUFFER, m_vs_ubo);
-            m_vs_ubo_cap = 16384;
-            m_glBufferData(GL_UNIFORM_BUFFER, m_vs_ubo_cap, nullptr, GL_DYNAMIC_DRAW);
+            if (can_persist_ubo) {
+                m_glBufferStorage(GL_UNIFORM_BUFFER, ring_bytes, nullptr, ubo_flags);
+                void* ptr = m_glMapBufferRange(GL_UNIFORM_BUFFER, 0, ring_bytes, ubo_flags);
+                if (ptr) {
+                    m_vs_ubo_mapped = static_cast<uint8_t*>(ptr);
+                    m_vs_ubo_cap = ring_bytes;
+                    m_vs_ubo_cursor = 0;
+                }
+            }
+            if (!m_vs_ubo_mapped && m_glBufferData) {
+                m_vs_ubo_cap = 16384;
+                m_glBufferData(GL_UNIFORM_BUFFER, m_vs_ubo_cap, nullptr, GL_DYNAMIC_DRAW);
+            }
+
             m_glGenBuffers(1, &m_ps_ubo);
             m_glBindBuffer(GL_UNIFORM_BUFFER, m_ps_ubo);
-            m_ps_ubo_cap = 16384;
-            m_glBufferData(GL_UNIFORM_BUFFER, m_ps_ubo_cap, nullptr, GL_DYNAMIC_DRAW);
+            if (can_persist_ubo) {
+                m_glBufferStorage(GL_UNIFORM_BUFFER, ring_bytes, nullptr, ubo_flags);
+                void* ptr = m_glMapBufferRange(GL_UNIFORM_BUFFER, 0, ring_bytes, ubo_flags);
+                if (ptr) {
+                    m_ps_ubo_mapped = static_cast<uint8_t*>(ptr);
+                    m_ps_ubo_cap = ring_bytes;
+                    m_ps_ubo_cursor = 0;
+                }
+            }
+            if (!m_ps_ubo_mapped && m_glBufferData) {
+                m_ps_ubo_cap = 16384;
+                m_glBufferData(GL_UNIFORM_BUFFER, m_ps_ubo_cap, nullptr, GL_DYNAMIC_DRAW);
+            }
             m_glBindBuffer(GL_UNIFORM_BUFFER, 0);
-            m_glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_vs_ubo);
-            m_glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_ps_ubo);
+            if (!m_vs_ubo_mapped) m_glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_vs_ubo);
+            if (!m_ps_ubo_mapped) m_glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_ps_ubo);
         }
     }
 
@@ -881,6 +920,31 @@ bool Ggsea4RenderDevice::SubmitDolphinDraw(const moderngekko::GxDrawPacket& pack
     }
     const auto& pstate = m_d_pstate_cached;
 
+    // Suppress uninitialized stage/cutscene frame-1 3D draws (default view matrix Translate(0,0,-1)
+    // before CAM-LOADER / demo.dat initializes the real camera on the following tick).
+    // Only engage if no valid 3D perspective draw has rendered yet in this frame, and resolve
+    // the active position matrix from VCD PMIDX vs XF[0x1018] so mid-scene draws are never dropped.
+    if (state.xf.size() >= 0x1027u && state.xf[0x1026u] == 0u && pstate.depth_func != 7u) {
+        if (!m_had_valid_3d_this_frame) {
+            const float* xff = reinterpret_cast<const float*>(state.xf.data());
+            const bool has_pos_mtx = (state.cp.size() > 0x50u) && ((state.cp[0x50u] & 1u) != 0u);
+            const uint32_t pm = has_pos_mtx
+                                    ? (decoded.vertices.empty() ? 0u : (decoded.vertices[0].position_matrix & 0x3Fu))
+                                    : (state.xf[0x1018u] & 0x3Fu);
+            const float* m = xff + std::min<uint32_t>(pm, 61u) * 4u;
+            const bool is_uninit_cam =
+                std::fabs(m[0] - 1.0f) < 1e-4f && std::fabs(m[1]) < 1e-4f && std::fabs(m[2]) < 1e-4f && std::fabs(m[3]) < 1e-4f &&
+                std::fabs(m[4]) < 1e-4f && std::fabs(m[5] - 1.0f) < 1e-4f && std::fabs(m[6]) < 1e-4f && std::fabs(m[7]) < 1e-4f &&
+                std::fabs(m[8]) < 1e-4f && std::fabs(m[9]) < 1e-4f && std::fabs(m[10] - 1.0f) < 1e-4f &&
+                (std::fabs(m[11] + 1.0f) < 1e-4f);
+            if (is_uninit_cam) {
+                m_uninit_cam_frame = true;
+                return true;
+            }
+            m_had_valid_3d_this_frame = true;
+        }
+    }
+
     if (pstate.cull_mode == 3u && decoded.topology == moderngekko::GxTopology::Triangles) {
         return true;
     }
@@ -1029,34 +1093,49 @@ bool Ggsea4RenderDevice::SubmitDolphinDraw(const moderngekko::GxDrawPacket& pack
 
     const uint32_t vcd_l = (state.cp.size() > 0x50u) ? state.cp[0x50u] : 0u;
     const uint32_t vcd_h = (state.cp.size() > 0x60u) ? state.cp[0x60u] : 0u;
+    const bool has_pm = (vcd_l & 1u) != 0u;
+    const bool has_nrm = ((vcd_l >> 11) & 3u) != 0u;
+    const bool has_ntb = has_nrm && (state.cp.size() > (0x70u + (packet.vat & 7u))) &&
+                         ((state.cp[0x70u + (packet.vat & 7u)] & (1u << 9u)) != 0u);
+    const bool has_c0 = ((vcd_l >> 13) & 3u) != 0u;
+    const bool has_c1 = ((vcd_l >> 15) & 3u) != 0u;
+    const uint32_t tmtx_mask = (vcd_l >> 1u) & 0xFFu;
     uint32_t active_uv_mask = 0u;
     for (uint32_t t = 0; t < 8u; ++t) {
-        if ((((vcd_h >> (t * 2u)) & 3u) != 0u) || (((vcd_l >> (1u + t)) & 1u) != 0u)) {
+        if ((((vcd_h >> (t * 2u)) & 3u) != 0u) || (((tmtx_mask >> t) & 1u) != 0u)) {
             active_uv_mask |= (1u << t);
         }
     }
-    auto pack_vtx = [active_uv_mask](DolphinGpuVertex& dst, const moderngekko::GxVertex& vtx) {
+    auto pack_vtx = [has_pm, has_nrm, has_ntb, has_c0, has_c1, tmtx_mask, active_uv_mask](DolphinGpuVertex& dst, const moderngekko::GxVertex& vtx) {
         dst.pos[0] = vtx.position[0];
         dst.pos[1] = vtx.position[1];
         dst.pos[2] = vtx.position[2];
-        dst.posmtx = std::min<uint32_t>(vtx.position_matrix & 0x3Fu, 61u);
-        dst.nrm[0] = vtx.normal[0];
-        dst.nrm[1] = vtx.normal[1];
-        dst.nrm[2] = vtx.normal[2];
-        dst.tan[0] = vtx.tangent[0];
-        dst.tan[1] = vtx.tangent[1];
-        dst.tan[2] = vtx.tangent[2];
-        dst.binrm[0] = vtx.binormal[0];
-        dst.binrm[1] = vtx.binormal[1];
-        dst.binrm[2] = vtx.binormal[2];
-        dst.col0 = ByteSwap32(vtx.color[0]);
-        dst.col1 = ByteSwap32(vtx.color[1]);
+        if (has_pm) {
+            dst.posmtx = std::min<uint32_t>(vtx.position_matrix & 0x3Fu, 61u);
+        }
+        if (has_nrm) {
+            dst.nrm[0] = vtx.normal[0];
+            dst.nrm[1] = vtx.normal[1];
+            dst.nrm[2] = vtx.normal[2];
+            if (has_ntb) {
+                dst.tan[0] = vtx.tangent[0];
+                dst.tan[1] = vtx.tangent[1];
+                dst.tan[2] = vtx.tangent[2];
+                dst.binrm[0] = vtx.binormal[0];
+                dst.binrm[1] = vtx.binormal[1];
+                dst.binrm[2] = vtx.binormal[2];
+            }
+        }
+        if (has_c0) dst.col0 = ByteSwap32(vtx.color[0]);
+        if (has_c1) dst.col1 = ByteSwap32(vtx.color[1]);
         for (uint32_t m = active_uv_mask; m != 0u; ) {
             const uint32_t t = static_cast<uint32_t>(std::countr_zero(m));
             m &= (m - 1u);
             dst.uv[t][0] = vtx.texcoord[t][0];
             dst.uv[t][1] = vtx.texcoord[t][1];
-            dst.uv[t][2] = static_cast<float>(std::min<uint32_t>(vtx.texture_matrix[t] & 0x3Fu, 61u));
+            if ((tmtx_mask & (1u << t)) != 0u) {
+                dst.uv[t][2] = static_cast<float>(std::min<uint32_t>(vtx.texture_matrix[t] & 0x3Fu, 61u));
+            }
         }
     };
 
@@ -1132,27 +1211,77 @@ bool Ggsea4RenderDevice::SubmitDolphinDraw(const moderngekko::GxDrawPacket& pack
     }
 
     if (vs_ubo_changed || ps_ubo_changed) {
-        auto upload_ubo = [&](GLuint ubo, const std::vector<uint8_t>& cpu_buf, std::vector<uint8_t>& last_buf,
-                              bool& valid, GLsizeiptr& cap) {
-            const GLsizeiptr sz = static_cast<GLsizeiptr>(cpu_buf.size());
-            m_glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-            if (sz > cap) {
-                cap = sz;
-                m_glBufferData(GL_UNIFORM_BUFFER, cap, cpu_buf.data(), GL_DYNAMIC_DRAW);
+        auto upload_ubo = [&](GLuint ubo, GLuint bind_idx, const std::vector<uint8_t>& cpu_buf,
+                              std::vector<uint8_t>& last_buf, bool& valid, GLsizeiptr& cap,
+                              uint8_t* mapped, size_t& cursor, size_t& bound_off, GLsizeiptr& bound_sz,
+                              std::array<GLsync, 4>& fences) {
+            const size_t sz = cpu_buf.size();
+            if (mapped && m_glBindBufferRange && sz <= UBO_RING_Q_BYTES) {
+                const size_t aligned_sz = (sz + m_ubo_align - 1u) & ~(m_ubo_align - 1u);
+                const size_t ring_total = UBO_RING_Q_BYTES * 4u;
+                const size_t q_cur = std::min<size_t>(cursor / UBO_RING_Q_BYTES, 3u);
+                if (cursor + aligned_sz > ring_total) {
+                    if (fences[q_cur]) m_glDeleteSync(fences[q_cur]);
+                    fences[q_cur] = m_glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                    cursor = 0;
+                    if (fences[0]) {
+                        m_glClientWaitSync(fences[0], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+                        m_glDeleteSync(fences[0]);
+                        fences[0] = nullptr;
+                    }
+                } else {
+                    const size_t q_next = std::min<size_t>((cursor + aligned_sz - 1u) / UBO_RING_Q_BYTES, 3u);
+                    if (q_next != q_cur) {
+                        if (fences[q_cur]) m_glDeleteSync(fences[q_cur]);
+                        fences[q_cur] = m_glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                        if (fences[q_next]) {
+                            m_glClientWaitSync(fences[q_next], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+                            m_glDeleteSync(fences[q_next]);
+                            fences[q_next] = nullptr;
+                        }
+                    }
+                }
+                const size_t off = cursor;
+                std::memcpy(mapped + off, cpu_buf.data(), sz);
+                cursor += aligned_sz;
+                bound_off = off;
+                bound_sz = static_cast<GLsizeiptr>(sz);
+                m_glBindBufferRange(GL_UNIFORM_BUFFER, bind_idx, ubo, static_cast<GLintptr>(off), bound_sz);
             } else {
-                m_glBufferSubData(GL_UNIFORM_BUFFER, 0, sz, cpu_buf.data());
+                const GLsizeiptr gsz = static_cast<GLsizeiptr>(sz);
+                m_glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+                if (gsz > cap) {
+                    cap = gsz;
+                    m_glBufferData(GL_UNIFORM_BUFFER, cap, cpu_buf.data(), GL_DYNAMIC_DRAW);
+                } else {
+                    m_glBufferSubData(GL_UNIFORM_BUFFER, 0, gsz, cpu_buf.data());
+                }
+                m_glBindBuffer(GL_UNIFORM_BUFFER, 0);
             }
             last_buf = cpu_buf;
             valid = true;
         };
-        if (vs_ubo_changed) upload_ubo(m_vs_ubo, m_vs_ubo_cpu, m_last_vs_ubo, m_vs_ubo_valid, m_vs_ubo_cap);
-        if (ps_ubo_changed) upload_ubo(m_ps_ubo, m_ps_ubo_cpu, m_last_ps_ubo, m_ps_ubo_valid, m_ps_ubo_cap);
-        m_glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        if (vs_ubo_changed) {
+            upload_ubo(m_vs_ubo, 2, m_vs_ubo_cpu, m_last_vs_ubo, m_vs_ubo_valid, m_vs_ubo_cap,
+                       m_vs_ubo_mapped, m_vs_ubo_cursor, m_vs_ubo_bound_off, m_vs_ubo_bound_sz, m_vs_ubo_fences);
+        }
+        if (ps_ubo_changed) {
+            upload_ubo(m_ps_ubo, 1, m_ps_ubo_cpu, m_last_ps_ubo, m_ps_ubo_valid, m_ps_ubo_cap,
+                       m_ps_ubo_mapped, m_ps_ubo_cursor, m_ps_ubo_bound_off, m_ps_ubo_bound_sz, m_ps_ubo_fences);
+        }
     }
 
     if (!m_ubos_bound) {
-        m_glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_vs_ubo);
-        m_glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_ps_ubo);
+        if (m_vs_ubo_mapped && m_glBindBufferRange && m_vs_ubo_bound_sz > 0) {
+            m_glBindBufferRange(GL_UNIFORM_BUFFER, 2, m_vs_ubo, static_cast<GLintptr>(m_vs_ubo_bound_off), m_vs_ubo_bound_sz);
+        } else {
+            m_glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_vs_ubo);
+        }
+        if (m_ps_ubo_mapped && m_glBindBufferRange && m_ps_ubo_bound_sz > 0) {
+            m_glBindBufferRange(GL_UNIFORM_BUFFER, 1, m_ps_ubo, static_cast<GLintptr>(m_ps_ubo_bound_off), m_ps_ubo_bound_sz);
+        } else {
+            m_glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_ps_ubo);
+        }
         m_ubos_bound = true;
     }
 

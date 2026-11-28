@@ -255,32 +255,38 @@ void Ggsea4RenderDevice::CopyEfb(const moderngekko::GxEfbCopy& copy)  {
         entry.ram_snapshot_hash = SampleRamSignature(phys_dst);
         entry.valid = true;
     } else if (copy.copy_to_xfb && m_efb_display_fbo != 0 && m_glBlitFramebuffer) {
-        if (m_draws_since_clear > 0) {
-            m_zero_draw_xfb_streak = 0u;
+        if (m_uninit_cam_frame) {
+            // Suppress presenting uninitialized stage/cutscene frame-1 (default Translate(0,0,-1) camera)
+            m_uninit_cam_frame = false;
+            m_xfb_copied_this_frame = true;
         } else {
-            ++m_zero_draw_xfb_streak;
-        }
-        // Allow blitting consecutive frames with no draws (>=2) so real fade-to-black transitions are not suppressed.
-        if (m_draws_since_clear > 0 || !m_efb_has_displayable_frame || m_zero_draw_xfb_streak >= 2u) {
-            // Y coordinates in m_efb_fbo (640x528, GL bottom-left origin vs GX top-left origin)
-            const int blit_x0 = src_x0;
-            const int blit_y0 = gl_src_y0;
-            const int blit_x1 = src_x1;
-            const int blit_y1 = gl_src_y1;
+            if (m_draws_since_clear > 0) {
+                m_zero_draw_xfb_streak = 0u;
+            } else {
+                ++m_zero_draw_xfb_streak;
+            }
+            // Allow blitting consecutive frames with no draws (>=2) so real fade-to-black transitions are not suppressed.
+            if (m_draws_since_clear > 0 || !m_efb_has_displayable_frame || m_zero_draw_xfb_streak >= 2u) {
+                // Y coordinates in m_efb_fbo (640x528, GL bottom-left origin vs GX top-left origin)
+                const int blit_x0 = src_x0;
+                const int blit_y0 = gl_src_y0;
+                const int blit_x1 = src_x1;
+                const int blit_y1 = gl_src_y1;
 
-            m_glBindFramebuffer(GL_READ_FRAMEBUFFER, m_efb_fbo);
-            m_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_efb_display_fbo);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            m_glBlitFramebuffer(blit_x0, blit_y0, blit_x1, blit_y1,
-                                0, 0, DISP_WIDTH, DISP_HEIGHT,
-                                GL_COLOR_BUFFER_BIT, GL_LINEAR);
-            m_last_disp_src_x = blit_x0;
-            m_last_disp_src_y = src_y0;
-            m_last_disp_w = blit_x1 - blit_x0;
-            m_last_disp_h = copy_h;
-            m_efb_has_displayable_frame = true;
+                m_glBindFramebuffer(GL_READ_FRAMEBUFFER, m_efb_fbo);
+                m_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_efb_display_fbo);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                m_glBlitFramebuffer(blit_x0, blit_y0, blit_x1, blit_y1,
+                                    0, 0, DISP_WIDTH, DISP_HEIGHT,
+                                    GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                m_last_disp_src_x = blit_x0;
+                m_last_disp_src_y = src_y0;
+                m_last_disp_w = blit_x1 - blit_x0;
+                m_last_disp_h = copy_h;
+                m_efb_has_displayable_frame = true;
+            }
+            m_xfb_copied_this_frame = true;
         }
-        m_xfb_copied_this_frame = true;
     }
 
 
@@ -309,6 +315,7 @@ void Ggsea4RenderDevice::CopyEfb(const moderngekko::GxEfbCopy& copy)  {
         if ((copy.copy_to_xfb || (copy_w >= 512 && copy_h >= 448)) && copy.clear_color_update) {
             m_has_drawn_in_efb = false;
             m_draws_since_clear = 0;
+            m_had_valid_3d_this_frame = false;
         }
     }
 
@@ -648,6 +655,7 @@ GLuint Ggsea4RenderDevice::ResolveStageTexture(uint8_t stage, const moderngekko:
     const uint32_t raw_tlut = state.bp[bank + 24u + sidx];
     auto& st_cache = m_stage_tex_cache[st];
     if (st_cache.valid && st_cache.frame == m_current_frame && st_cache.tmem_gen == state.tmem_generation &&
+        st_cache.invalidate_gen == state.bp_tex_invalidate_gen &&
         st_cache.mode0 == raw_mode0 && st_cache.image0 == raw_img0 &&
         st_cache.tmem_even == raw_tmem && st_cache.addr_reg == raw_addr && st_cache.tlut == raw_tlut) {
         *out_w = st_cache.w;
@@ -667,11 +675,12 @@ GLuint Ggsea4RenderDevice::ResolveStageTexture(uint8_t stage, const moderngekko:
     *out_w = tex_desc.width;
     *out_h = tex_desc.height;
 
-    // 1. Prioritize GPU EFB-to-Texture copy if the underlying RAM region was not overwritten by CPU/DMA
+    // 1. Prioritize GPU EFB-to-Texture copy if dimensions match and underlying RAM was not overwritten
     const uint32_t phys_addr = tex_desc.address & 0x3FFFFFFFu;
     if (phys_addr != 0u && phys_addr < 0x01800000u) {
         auto efb_it = m_efb_textures.find(phys_addr);
-        if (efb_it != m_efb_textures.end() && efb_it->second.valid && efb_it->second.gl_tex != 0) {
+        if (efb_it != m_efb_textures.end() && efb_it->second.valid && efb_it->second.gl_tex != 0 &&
+            efb_it->second.width == tex_desc.width && efb_it->second.height == tex_desc.height) {
             if (SampleRamSignature(phys_addr) == efb_it->second.ram_snapshot_hash) {
                 if (efb_it->second.last_mode0 != tex_desc.mode0 ||
                     efb_it->second.last_tex_mode != efb_it->second.tex_mode) {
@@ -750,66 +759,56 @@ GLuint Ggsea4RenderDevice::ResolveStageTexture(uint8_t stage, const moderngekko:
     }
     *out_mode = tex_mode;
 
+    const uint64_t tlut_hash = (pal_bytes > 0u) ? ComputeFastTlutHash(pal_span) : 0ull;
+
     const RamTexKey key{
         tex_desc.address,
         tex_desc.width,
         tex_desc.height,
         static_cast<uint8_t>(tex_desc.format),
         static_cast<uint8_t>(tex_desc.palette_format),
-        tex_desc.palette_offset
+        tex_desc.palette_offset,
+        (tex_desc.address == 0u) ? tex_desc.tmem_even : 0u,
+        tlut_hash
     };
 
-    const bool is_linear_yuv = (tex_desc.format == moderngekko::GxTextureFormat::I8 &&
-                               ((tex_desc.width == 512 && tex_desc.height == 320) ||
-                                (tex_desc.width == 256 && tex_desc.height == 160)));
+    auto bind_and_cache_ram_tex = [&](RamTexEntry& e) -> GLuint {
+        if (e.last_mode0 != tex_desc.mode0 || e.last_tex_mode != tex_mode) {
+            FlushPendingBatch();
+            if (m_glActiveTexture && m_active_tex_unit != st) {
+                m_glActiveTexture(GL_TEXTURE0 + st);
+                m_active_tex_unit = st;
+            }
+            glBindTexture(GL_TEXTURE_2D_ARRAY, e.gl_tex);
+            ApplyGxSamplerParams(tex_desc.mode0, tex_mode);
+            e.last_mode0 = tex_desc.mode0;
+            e.last_tex_mode = tex_mode;
+            m_bound_tex[st] = e.gl_tex;
+        }
+        st_cache = {m_current_frame, state.tmem_generation, state.bp_tex_invalidate_gen,
+                    raw_mode0, raw_img0, raw_tmem, raw_addr, raw_tlut,
+                    e.gl_tex, tex_desc.width, tex_desc.height, tex_mode, true};
+        return e.gl_tex;
+    };
 
-    // Early-out #1: Within the same frame, skip hash and memory check (0 ns)
+    // Early-out #1: Same frame with no GXInvalidateTexAll (tlut_hash is already part of RamTexKey!)
     auto it = m_ram_textures.find(key);
+    uint64_t computed_content_hash = 0ull;
+    bool has_content_hash = false;
     if (it != m_ram_textures.end() && it->second.uploaded) {
-        if (it->second.last_frame_checked == m_current_frame) {
-            if (it->second.last_mode0 != tex_desc.mode0 || it->second.last_tex_mode != tex_mode) {
-                FlushPendingBatch();
-                const uint32_t tex_u = stage & 7u;
-                if (m_glActiveTexture && m_active_tex_unit != tex_u) {
-                    m_glActiveTexture(GL_TEXTURE0 + tex_u);
-                    m_active_tex_unit = tex_u;
-                }
-                glBindTexture(GL_TEXTURE_2D_ARRAY, it->second.gl_tex);
-                ApplyGxSamplerParams(tex_desc.mode0, tex_mode);
-                it->second.last_mode0 = tex_desc.mode0;
-                it->second.last_tex_mode = tex_mode;
-                m_bound_tex[tex_u] = it->second.gl_tex;
-            }
-            if (!is_linear_yuv) {
-                st_cache = {m_current_frame, state.tmem_generation, raw_mode0, raw_img0, raw_tmem, raw_addr, raw_tlut,
-                            it->second.gl_tex, tex_desc.width, tex_desc.height, tex_mode, true};
-            }
-            return it->second.gl_tex;
+        const bool inv_clean = (it->second.last_invalidate_gen == state.bp_tex_invalidate_gen);
+        const bool tmem_clean = (tex_desc.address != 0u) || (it->second.last_tmem_gen == state.tmem_generation);
+        if (it->second.last_frame_checked == m_current_frame && inv_clean && tmem_clean) {
+            return bind_and_cache_ram_tex(it->second);
         }
 
-        if (!is_linear_yuv) {
-            // First check on a new frame: ultra-fast sampling
-            const uint64_t content_hash = ComputeFastContentHash(enc_ptr, enc_size);
-            const uint64_t tlut_hash = (pal_bytes > 0u) ? ComputeFastTlutHash(pal_span) : 0ull;
-
-            if (it->second.content_hash == content_hash && it->second.tlut_hash == tlut_hash) {
-                it->second.last_frame_checked = m_current_frame;
-                if (it->second.last_mode0 != tex_desc.mode0 || it->second.last_tex_mode != tex_mode) {
-                    FlushPendingBatch();
-                    if (m_glActiveTexture && m_active_tex_unit != st) {
-                        m_glActiveTexture(GL_TEXTURE0 + st);
-                        m_active_tex_unit = st;
-                    }
-                    glBindTexture(GL_TEXTURE_2D_ARRAY, it->second.gl_tex);
-                    ApplyGxSamplerParams(tex_desc.mode0, tex_mode);
-                    it->second.last_mode0 = tex_desc.mode0;
-                    it->second.last_tex_mode = tex_mode;
-                    m_bound_tex[st] = it->second.gl_tex;
-                }
-                st_cache = {m_current_frame, state.tmem_generation, raw_mode0, raw_img0, raw_tmem, raw_addr, raw_tlut,
-                            it->second.gl_tex, tex_desc.width, tex_desc.height, tex_mode, true};
-                return it->second.gl_tex;
-            }
+        computed_content_hash = ComputeFastContentHash(enc_ptr, enc_size);
+        has_content_hash = true;
+        if (computed_content_hash == it->second.content_hash) {
+            it->second.last_frame_checked = m_current_frame;
+            it->second.last_tmem_gen = state.tmem_generation;
+            it->second.last_invalidate_gen = state.bp_tex_invalidate_gen;
+            return bind_and_cache_ram_tex(it->second);
         }
     }
 
@@ -823,27 +822,15 @@ GLuint Ggsea4RenderDevice::ResolveStageTexture(uint8_t stage, const moderngekko:
         }
     }
 
-    const uint64_t content_hash = ComputeFastContentHash(enc_ptr, enc_size);
-    const uint64_t tlut_hash = (pal_bytes > 0u) ? ComputeFastTlutHash(pal_span) : 0ull;
+    const uint64_t content_hash = has_content_hash ? computed_content_hash : ComputeFastContentHash(enc_ptr, enc_size);
 
     auto& entry = m_ram_textures[key];
     moderngekko::GxDecodedTexture& decoded_tex = m_decoded_tex_scratch;
-    if (is_linear_yuv) {
-        // Silicon Knights linear planar video buffer (Theora / VP3): not organized in 8x4 GX tiles
-        decoded_tex.width = tex_desc.width;
-        decoded_tex.height = tex_desc.height;
-        decoded_tex.rgba8.resize(static_cast<size_t>(tex_desc.width) * tex_desc.height);
-        for (size_t p = 0; p < decoded_tex.rgba8.size(); ++p) {
-            const u32 val = enc_ptr[p];
-            decoded_tex.rgba8[p] = (val << 24) | (val << 16) | (val << 8) | val;
-        }
-    } else {
-        if (!moderngekko::GxTextureDecoder::Decode(
-                std::span<const std::uint8_t>(enc_ptr, enc_size),
-                tex_desc.width, tex_desc.height, tex_desc.format,
-                pal_span, tex_desc.palette_format, &decoded_tex)) {
-            return m_dummy_white_tex;
-        }
+    if (!moderngekko::GxTextureDecoder::Decode(
+            std::span<const std::uint8_t>(enc_ptr, enc_size),
+            tex_desc.width, tex_desc.height, tex_desc.format,
+            pal_span, tex_desc.palette_format, &decoded_tex)) {
+        return m_dummy_white_tex;
     }
 
     if (tex_desc.address == 0x000EA860u || m_draw_count == 1) {
@@ -888,6 +875,8 @@ GLuint Ggsea4RenderDevice::ResolveStageTexture(uint8_t stage, const moderngekko:
     entry.tex_mode = tex_mode;
     entry.uploaded = true;
     entry.last_frame_checked = m_current_frame;
+    entry.last_tmem_gen = state.tmem_generation;
+    entry.last_invalidate_gen = state.bp_tex_invalidate_gen;
     ++m_decoded_texture_count;
 
     if (first_upload || entry.last_mode0 != tex_desc.mode0 || entry.last_tex_mode != tex_mode) {
@@ -895,6 +884,9 @@ GLuint Ggsea4RenderDevice::ResolveStageTexture(uint8_t stage, const moderngekko:
         entry.last_mode0 = tex_desc.mode0;
         entry.last_tex_mode = tex_mode;
     }
+    st_cache = {m_current_frame, state.tmem_generation, state.bp_tex_invalidate_gen,
+                raw_mode0, raw_img0, raw_tmem, raw_addr, raw_tlut,
+                entry.gl_tex, tex_desc.width, tex_desc.height, tex_mode, true};
     return entry.gl_tex;
 }
 #endif

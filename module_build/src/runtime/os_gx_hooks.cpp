@@ -2,7 +2,7 @@
 
 static constexpr auto kHookedAddrs = std::to_array<u32>({
     0x7F0080ECu, 0x7F008174u, 0x7F008210u, 0x7F00A248u, 0x7F00A430u, 0x7F00A8E0u, 0x7F00A968u, 0x7F017838u,
-    0x7F017934u, 0x7F017DC4u, 0x7F017E90u, 0x7F0185C0u, 0x7F01893Cu, 0x7F0FCF70u, 0x7F0FD7BCu, 0x7F0FD818u,
+    0x7F017934u, 0x7F01799Cu, 0x7F017DC4u, 0x7F017E90u, 0x7F0185C0u, 0x7F01893Cu, 0x7F0FCF70u, 0x7F0FD7BCu, 0x7F0FD818u,
     0x7F0FE400u, 0x7F0FEAC4u, 0x7F18EE3Cu, 0x7F1905F8u, 0x7F19065Cu, 0x7F28100Cu, 0x7F281650u, 0x7F290DCCu, 0x7F292570u,
     0x7F292C72u, 0x7F29E874u, 0x7F29F4E0u, 0x7F2A0A18u, 0x7F2A1A70u, 0x7F2A1FD8u, 0x7F2A528Cu, 0x7F2DD09Cu,
     0x7F2DD7D8u, 0x7F2DD7ECu, 0x7F2DD844u, 0x7F2DD89Cu, 0x7F2DD8F8u, 0x7F2DD968u, 0x7F2DDA74u, 0x7F2DDBD4u,
@@ -13,15 +13,15 @@ static constexpr auto kHookedAddrs = std::to_array<u32>({
     0x80018E84u, 0x80019078u, 0x800192F4u, 0x80019420u, 0x80019AB4u, 0x80019BA8u, 0x80019CC4u, 0x8001BA38u,
     0x8001BE84u, 0x8001BFF0u, 0x8001BFF4u, 0x8001D778u, 0x8001D934u, 0x8001DA20u, 0x8001DA4Cu, 0x8001DA7Cu,
     0x8001DAACu, 0x8001DAD8u, 0x8001DB04u, 0x8001E8F8u, 0x8001E978u, 0x8001E980u, 0x80023578u, 0x80023F34u,
-    0x80023F70u, 0x800243F8u, 0x800247F0u, 0x800248DCu, 0x80025B84u, 0x80027324u, 0x80027618u, 0x8002768Cu,
+    0x80023F70u, 0x800243F8u, 0x800247F0u, 0x800248DCu, 0x80027324u, 0x80027618u, 0x8002768Cu,
     0x80027754u, 0x800278D8u, 0x8002799Cu, 0x80027A8Cu, 0x80027BA4u, 0x8002A0E8u, 0x8002A1C0u, 0x8002B64Cu,
-    0x8002C800u, 0x8002C8F0u, 0x8002E9DCu, 0x8002EB2Cu, 0x8002EE2Cu, 0x8002EE98u, 0x8002F80Cu, 0x8002F888u,
+    0x8002C800u, 0x8002C86Cu, 0x8002C8F0u, 0x8002E9DCu, 0x8002EB2Cu, 0x8002EE2Cu, 0x8002EE98u, 0x8002F80Cu, 0x8002F888u,
     0x8002F8CCu, 0x8002F954u, 0x8002F96Cu, 0x8002FC84u, 0x8002FF70u, 0x80030198u, 0x800301D4u, 0x80031ED4u,
     0x800380C4u, 0x80038190u, 0x80039A10u, 0x80039C18u, 0x80039D68u, 0x8003C930u, 0x8003CA50u, 0x8003D2B4u,
     0x8003D2FCu, 0x8003D398u, 0x8003D588u, 0x8003DBE0u, 0x8003DC9Cu, 0x8003E0A8u, 0x8003E1C4u, 0x8003E220u,
     0x8003E570u, 0x8003E8A0u, 0x8003E9E4u, 0x8003ED60u, 0x8003EF5Cu, 0x8003F19Cu, 0x8003F424u, 0x8003F668u, 0x8003F6B0u,
     0x8003FA24u, 0x80042974u, 0x800429C0u, 0x80043744u, 0x80046420u, 0x80046538u, 0x80046600u, 0x800468B8u,
-    0x80046A30u, 0x80046C74u, 0x80046D04u, 0x8004B18Cu, 0x8004B8A8u, 0x8004C2F0u, 0x8004C388u, 0x8004DBACu,
+    0x80046C74u, 0x80046D04u, 0x8004B18Cu, 0x8004B8A8u, 0x8004C2F0u, 0x8004C388u, 0x8004DBACu,
     0x8004F270u, 0x8004F318u, 0x800501FCu, 0x80050B54u, 0x80051AA0u, 0x80051AF0u, 0x80051BB0u, 0x80051D14u,
     0x80054EC8u, 0x800569D8u, 0x800569E4u, 0x800569F4u, 0x80056BDCu
 });
@@ -309,25 +309,32 @@ bool host_call_hook(CPUState* cpu, u32 address) {
         // Diagnostic hook: GXSetProjection(const float mtx[4][4] [r3], GXProjectionType type [r4])
         u32 mtx_ptr = cpu->gpr[3];
         u32 ptype = cpu->gpr[4];
-        float m[16];
-        for (int i = 0; i < 16; ++i) {
-            u32 raw = mem_read32(cpu, mtx_ptr + i * 4u);
-            std::memcpy(&m[i], &raw, sizeof(float));
-        }
-        if (ptype == 0 && (std::fabs(m[0]) < 1e-4f || std::fabs(m[5]) < 1e-4f)) {
-            m[0] = 2.0000f;
-            m[5] = 2.6667f;
-            u32 r0 = 0, r5 = 0;
-            std::memcpy(&r0, &m[0], sizeof(float));
-            std::memcpy(&r5, &m[5], sizeof(float));
-            mem_write32(cpu, mtx_ptr + 0 * 4u, r0);
-            mem_write32(cpu, mtx_ptr + 5 * 4u, r5);
-            static int patch_count = 0;
-            if (++patch_count <= 20) {
-                std::printf("[GX-PROJ-REPAIR] Collapsed projection detected! Patched Row0[0]=%.4f, Row1[1]=%.4f (mtx=0x%08X)\n", m[0], m[5], mtx_ptr);
+        if (ptype == 0) {
+            u32 raw0 = mem_read32(cpu, mtx_ptr);
+            u32 raw5 = mem_read32(cpu, mtx_ptr + 20u);
+            float m0 = 0.0f, m5 = 0.0f;
+            std::memcpy(&m0, &raw0, sizeof(float));
+            std::memcpy(&m5, &raw5, sizeof(float));
+            if (std::fabs(m0) < 1e-4f || std::fabs(m5) < 1e-4f) {
+                m0 = 2.0000f;
+                m5 = 2.6667f;
+                u32 r0 = 0, r5 = 0;
+                std::memcpy(&r0, &m0, sizeof(float));
+                std::memcpy(&r5, &m5, sizeof(float));
+                mem_write32(cpu, mtx_ptr, r0);
+                mem_write32(cpu, mtx_ptr + 20u, r5);
+                static int patch_count = 0;
+                if (++patch_count <= 20) {
+                    std::printf("[GX-PROJ-REPAIR] Collapsed projection detected! Patched Row0[0]=%.4f, Row1[1]=%.4f (mtx=0x%08X)\n", m0, m5, mtx_ptr);
+                }
             }
         }
         if (rctx->verbose_logging) {
+            float m[16];
+            for (int i = 0; i < 16; ++i) {
+                u32 raw = mem_read32(cpu, mtx_ptr + i * 4u);
+                std::memcpy(&m[i], &raw, sizeof(float));
+            }
             std::printf("[GX-PROJ] GXSetProjection mtx=0x%08X type=%u LR=0x%08X\n", mtx_ptr, ptype, cpu->lr);
             std::printf("  Row0: [%.4f, %.4f, %.4f, %.4f]\n", m[0], m[1], m[2], m[3]);
             std::printf("  Row1: [%.4f, %.4f, %.4f, %.4f]\n", m[4], m[5], m[6], m[7]);
@@ -582,6 +589,14 @@ bool host_call_hook(CPUState* cpu, u32 address) {
     if (address == 0x8002C800u) {
         // VISetNextFrameBuffer(void* fb [r3])
         rctx->vi_xfb_address = cpu->gpr[3];
+    } else if (address == 0x8002C86Cu) {
+        // VISetBlack(BOOL black [r3])
+        bool new_black = (cpu->gpr[3] != 0u);
+        if (rctx->verbose_logging && new_black != rctx->vi_black) {
+            std::printf("[VI-BLACK] f=%u black=%d LR=0x%08X\n",
+                        rctx->frame_count, new_black ? 1 : 0, cpu->lr);
+        }
+        rctx->vi_black = new_black;
     } else if (address == 0x8002B64Cu || address == 0x8002C8F0u) {
         // VIWaitForRetrace()
         u32 retrace_addr = cpu->gpr[13] - 31764u;

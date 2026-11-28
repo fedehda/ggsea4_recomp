@@ -27,6 +27,7 @@ struct GfxRuntimeContext {
     u32 dl_max_size = 0;
 
     u32 vi_xfb_address = 0;
+    bool vi_black = false;
     u32 frame_count = 0;
     u32 max_frames = 0;
     double max_seconds = 0.0;
@@ -80,10 +81,13 @@ struct GfxRuntimeContext {
     double audio_stream_accum_ms = 0.0;
     u32  audio_stream_last_ms = 0;
     u32  consumer_drain_last_frame = 0;
-    u32  audio_child_actor = 0;
-    u32  audio_child_last_frame = 0;
-    u32  audio_child_last_queued = 0;
-    double audio_child_byte_rem = 0.0;
+    struct AudioChildDrainState {
+        u32    actor = 0;
+        u32    last_frame = 0;
+        u32    last_queued = 0;
+        double byte_rem = 0.0;
+    };
+    AudioChildDrainState audio_children[4] = {};
     u32  stream_ready_poll_vid = 0;
     u32  stream_ready_poll_start_frame = 0;
     u32  stream_ready_poll_last_frame = 0;
@@ -137,6 +141,8 @@ struct GfxRuntimeContext {
     bool verbose_logging = false;
     bool audit_dolphin_shaders = false;
     u32 dump_frame_interval = 0;
+    u32 dump_range_start = 0;
+    u32 dump_range_end = 0;
     std::unordered_map<std::string, FILE*> cached_dvd_handles;
     u32 active_stream_actor = 0;
 
