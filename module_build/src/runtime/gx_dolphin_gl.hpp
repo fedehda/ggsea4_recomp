@@ -285,12 +285,30 @@ private:
             }
             return nullptr;
         }
+        if (addr >= moderngekko::AddressSpace::VmPhysBase && addr < 0x40000000u) {
+            return m_memory.Resolve(addr, size);
+        }
         if (addr >= moderngekko::AddressSpace::VmBpBase && addr < 0x20000000u) {
             return m_memory.Resolve(addr, size);
         }
+        // GXInitTexObj truncates image_ptr to 21 bits ((addr >> 5) & 0x1FFFFF -> addr & 0x03FFFFFF).
+        // Relocated REL VM pointers (0x7Fxxxxxx) therefore land in 0x03000000..0x03FFFFFF;
+        // real GameCube MEM1 is 24 MB (0x00000000..0x017FFFFF) so bit 25 is never set for MEM1.
+        if (addr >= 0x03000000u && addr < 0x04000000u) {
+            const uint32_t vm_off = addr - 0x03000000u;
+            auto mem2 = m_memory.GetMem2();
+            if (vm_off + size <= mem2.size()) {
+                return mem2.data() + vm_off;
+            }
+            return nullptr;
+        }
         // GameCube hardware ignores BP address bits above bit 24 (MEM1 = addr & 0x01FFFFFF),
         // preventing garbage upper nibbles from colliding with Wii Mem2Base (0x10000000).
-        return m_memory.Resolve(addr & 0x01FFFFFFu, size);
+        const uint32_t mem1_phys = addr & 0x01FFFFFFu;
+        if (mem1_phys < moderngekko::AddressSpace::RetailMem1Size) {
+            return m_memory.Resolve(mem1_phys, size);
+        }
+        return nullptr;
     }
 
     uint64_t SampleRamSignature(uint32_t addr) const {

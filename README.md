@@ -2,18 +2,20 @@
 
 GameCube static recompilation workspace and native runtime for **GGSEA4** (*Metal Gear Solid: The Twin Snakes*, `main.dol` & `mgso.rel`).
 
-## Current Status (Phase 3 Verified — 2026-11-24)
+## Current Status (Phase 3 Verified — 2026-11-29)
 
-* **Boot & Execution:** Native runtime (`ggsea4_gfx_runtime.exe` + `GGSEA4.dll`) boots cleanly through `__start`, `main`, `mgso::_prolog`, `mgso::main`, and `mgso::thread` with `OSPanic=0` (`183/183` hooked addresses).
+> See [docs/current_status.md](docs/current_status.md) and [docs/milestones.md](docs/milestones.md) for the full 4-phase roadmap and detailed status.
+
+* **Boot & Execution:** Modularized native runtime (`module_build/src/runtime/`, `ggsea4_gfx_runtime.exe` + `GGSEA4.dll`) boots cleanly through `__start`, `main`, `mgso::_prolog`, `mgso::main`, and `mgso::thread` with `OSPanic=0` (`183/183` hooked addresses).
 * **Graphics Pipeline (`OpenGL 4.5 Core` + `ModernGekko`):**
   * Pure OpenGL 4.5 Core Profile with `ModernGekko::DolphinVideo` (`libmoderngekko_dolphin_video.a`) enabled by default (61 GLSL 4.50 shaders compiled, `0` GL/shader errors) and `--legacy-renderer` fallback.
   * Lighting shader fixes (NaN/overflow, normals, OOB matrices) and granular `GxStateView` dirty tracking eliminate black-core and background clipping artifacts.
-  * Draw batching (`FlushDolphinBatch` + `SubmitDolphinDraw`) reduces `GLDraws/f` by ~6× (`6140` → `316..1065`), achieving **`61.7–110.0 FPS`** (`f=4100..5500`, `--turbo`).
-  * `BP 0x59` scissor offset, relaxed viewport limits, cached `glDepthRange`, and dirty-checked virtual Memory Card writes (`Ggsea4VirtualMemoryCard::save_if_dirty()`).
+  * Draw batching (`FlushDolphinBatch` + `SubmitDolphinDraw`) with UBO alignment (`glBindBufferRange`) reduces `GLDraws/f` by ~6× (`6140` → `316..1065`), achieving **`61.7–110.0 FPS`** (`f=4100..5500`, `--turbo`).
+  * `BP 0x59` scissor offset, relaxed viewport limits, cached `glDepthRange`, MEM1/REL VM texture address resolution (`0x03xxxxxx` / `0x01FFFFFFu`), EFB-to-Texture (`GXCopyTex`) dimension/RGB565 handling, and dirty-checked virtual Memory Card writes (`Ggsea4VirtualMemoryCard::save_if_dirty()`).
 * **Audio, Codec & Stability:**
-  * Stream teardown, bitrate-regulated draining, and Vorbis decoder cleanup (`cleanup_stale_vorbis_decoder()`, `OSCancelThread` + `DestroyStreamSlot`) resolved the `f=2709` heap/crash issue.
+  * Multi-stream audio drain (`AudioChildDrainState`), stream teardown, bitrate-regulated draining, and Vorbis decoder cleanup (`cleanup_stale_vorbis_decoder()`, `OSCancelThread` + `DestroyStreamSlot`) resolved the `f=2709` heap/crash issue.
   * Automated verification (`--frames 4500 --turbo --auto-skip --test-codec --max-seconds 40`) passes with `0` `OSPanic`, `0` `GUARD-OS-PROTECT`, `0` `GFX-GL-ERR`, `0` `DOLPHIN-SHADER-ERR`, and `0` `TIMEOUT`.
-* **CLI Tooling:** Supports `--frames`, `--turbo`, `--auto-skip`, `--test-codec`, `--dump-every`, `--legacy-renderer`, and deterministic `--max-seconds <N>` (`--timeout <N>`) exit (`EXIT=2` on timeout).
+* **CLI Tooling:** Supports `--frames`, `--turbo`, `--auto-skip`, `--test-codec`, `--dump-every`, `--dump-range`, `--legacy-renderer`, and deterministic `--max-seconds <N>` (`--timeout <N>`) exit (`EXIT=2` on timeout).
 
 ## Milestone History
 

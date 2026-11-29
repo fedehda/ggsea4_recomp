@@ -198,7 +198,7 @@ void Ggsea4RenderDevice::CopyEfb(const moderngekko::GxEfbCopy& copy)  {
 
     if (!copy.copy_to_xfb && copy.destination_address != 0 && m_efb_copy_fbo != 0 && m_glBlitFramebuffer) {
         // GXCopyTex: Capture EFB sub-region into a GPU texture cached by physical address
-        const uint32_t phys_dst = copy.destination_address & 0x3FFFFFFFu;
+        const uint32_t phys_dst = copy.destination_address & 0x01FFFFFFu;
         const int dst_w = copy.half_scale ? std::max(1, copy_w / 2) : copy_w;
         const int dst_h = copy.half_scale ? std::max(1, copy_h / 2) : copy_h;
 
@@ -325,7 +325,7 @@ void Ggsea4RenderDevice::CopyEfb(const moderngekko::GxEfbCopy& copy)  {
 
 void Ggsea4RenderDevice::CaptureDisplayToEfbTexture(u32 dst_addr, u32 width, u32 height) {
 #if defined(_WIN32)
-    const uint32_t phys_dst = dst_addr & 0x3FFFFFFFu;
+    const uint32_t phys_dst = dst_addr & 0x01FFFFFFu;
     if (phys_dst == 0u || m_efb_copy_fbo == 0 || !m_glBindFramebuffer || !m_glBlitFramebuffer) {
         return;
     }
@@ -675,30 +675,49 @@ GLuint Ggsea4RenderDevice::ResolveStageTexture(uint8_t stage, const moderngekko:
     *out_w = tex_desc.width;
     *out_h = tex_desc.height;
 
-    // 1. Prioritize GPU EFB-to-Texture copy if dimensions match and underlying RAM was not overwritten
-    const uint32_t phys_addr = tex_desc.address & 0x3FFFFFFFu;
-    if (phys_addr != 0u && phys_addr < 0x01800000u) {
+    // 1. Prioritize GPU EFB-to-Texture copy if dimensions are EFB-compatible and underlying RAM was not overwritten.
+    // Exclude relocated REL VM addresses (0x03xxxxxx from 21-bit GXInitTexObj, 0x1Fxxxxxx, 0x3Fxxxxxx, 0x7Fxxxxxx)
+    // so they never alias onto MEM1 EFB cache entries.
+    const bool is_rel_vm_addr =
+        (tex_desc.address >= 0x03000000u && tex_desc.address < 0x04000000u) ||
+        (tex_desc.address >= moderngekko::AddressSpace::VmBpBase && tex_desc.address < 0x20000000u) ||
+        (tex_desc.address >= moderngekko::AddressSpace::VmPhysBase && tex_desc.address < 0x40000000u) ||
+        (tex_desc.address >= 0x7F000000u && tex_desc.address < 0x80000000u);
+    const uint32_t phys_addr = tex_desc.address & 0x01FFFFFFu;
+    if (!is_rel_vm_addr && phys_addr != 0u && phys_addr < 0x01800000u) {
         auto efb_it = m_efb_textures.find(phys_addr);
-        if (efb_it != m_efb_textures.end() && efb_it->second.valid && efb_it->second.gl_tex != 0 &&
-            efb_it->second.width == tex_desc.width && efb_it->second.height == tex_desc.height) {
-            if (SampleRamSignature(phys_addr) == efb_it->second.ram_snapshot_hash) {
+        if (efb_it != m_efb_textures.end() && efb_it->second.valid && efb_it->second.gl_tex != 0) {
+            const uint32_t ew = efb_it->second.width;
+            const uint32_t eh = efb_it->second.height;
+            const bool dims_compat =
+                (ew == tex_desc.width && eh == tex_desc.height) ||
+                (ew * 2u == tex_desc.width && eh * 2u == tex_desc.height) ||
+                (tex_desc.width * 2u == ew && tex_desc.height * 2u == eh) ||
+                (eh == tex_desc.height && ew >= 256u && tex_desc.width >= 256u);
+            const bool sig_ok = (SampleRamSignature(phys_addr) == efb_it->second.ram_snapshot_hash);
+            if (!sig_ok) {
+                efb_it->second.valid = false;
+            } else if (dims_compat) {
+                int eff_tex_mode = efb_it->second.tex_mode;
+                if (tex_desc.format == moderngekko::GxTextureFormat::RGB565) {
+                    eff_tex_mode = 1; // RGB565 always yields A = 1.0 even when EFB copy was RGBA8
+                }
                 if (efb_it->second.last_mode0 != tex_desc.mode0 ||
-                    efb_it->second.last_tex_mode != efb_it->second.tex_mode) {
+                    efb_it->second.last_tex_mode != eff_tex_mode) {
                     FlushPendingBatch();
                     if (m_glActiveTexture && m_active_tex_unit != st) {
                         m_glActiveTexture(GL_TEXTURE0 + st);
                         m_active_tex_unit = st;
                     }
                     glBindTexture(GL_TEXTURE_2D_ARRAY, efb_it->second.gl_tex);
-                    ApplyGxSamplerParams(tex_desc.mode0, efb_it->second.tex_mode);
+                    ApplyGxSamplerParams(tex_desc.mode0, eff_tex_mode);
                     efb_it->second.last_mode0 = tex_desc.mode0;
-                    efb_it->second.last_tex_mode = efb_it->second.tex_mode;
+                    efb_it->second.last_tex_mode = eff_tex_mode;
                     m_bound_tex[st] = efb_it->second.gl_tex;
                 }
-                *out_mode = efb_it->second.tex_mode;
+                *out_mode = eff_tex_mode;
                 return efb_it->second.gl_tex;
             }
-            efb_it->second.valid = false;
         }
     }
 
