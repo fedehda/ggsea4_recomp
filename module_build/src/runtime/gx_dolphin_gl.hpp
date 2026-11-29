@@ -285,7 +285,12 @@ private:
             }
             return nullptr;
         }
-        return m_memory.Resolve(addr, size);
+        if (addr >= moderngekko::AddressSpace::VmBpBase && addr < 0x20000000u) {
+            return m_memory.Resolve(addr, size);
+        }
+        // GameCube hardware ignores BP address bits above bit 24 (MEM1 = addr & 0x01FFFFFF),
+        // preventing garbage upper nibbles from colliding with Wii Mem2Base (0x10000000).
+        return m_memory.Resolve(addr & 0x01FFFFFFu, size);
     }
 
     uint64_t SampleRamSignature(uint32_t addr) const {
