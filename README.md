@@ -26,6 +26,9 @@ GameCube static recompilation workspace and native runtime for **GGSEA4** (*Meta
 ## Next / Pending
 
 * **Interactive Manual Playtesting (>4500 frames):** Live user verification of the Konami logo, full intro cutscene, post-exit elevator sequence, live Codec calls, and `NEW GAME -> GAME START YES` gameplay/input.
+* **Future / Wanted Features (Phase 4+):**
+  * **HD Texture Pack Support:** External high-resolution texture loading/replacement pipeline.
+  * **Modern Third-Person Camera & Controls:** Optional free right-stick chase camera, FOV/distance tweaks, and modernized controller layout inspired by the [Modern Third-Person Camera & Controls Mod](https://gamebanana.com/mods/716069).
 
 ## Legal / Copyright Notice
 

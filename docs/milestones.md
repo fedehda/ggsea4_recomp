@@ -45,6 +45,8 @@ Hoja de ruta maestra hacia una recompilación estática **100% jugable** de **GG
   * Pruebas de regresión en jefes, cambios de área y cinemáticas complejas + auditoría de fugas en sesiones largas.
   * Optimización de caché de shaders (y backend opcional Vulkan/SDL3).
   * Ajustes de `16:9` nativo, calibración final de controles XInput/DirectInput y `60 FPS` constantes.
+  * Soporte de **texturas HD** (carga/reemplazo de packs de texturas externas).
+  * Integración opcional de cámara libre moderna en tercera persona y esquema de controles modernizado (estilo [Modern Third-Person Camera & Controls Mod](https://gamebanana.com/mods/716069)).
   * Sincronización/commit independiente de submódulos (`tools/ModernGekko`, `tools/DolRecomp`).
 
 ---
