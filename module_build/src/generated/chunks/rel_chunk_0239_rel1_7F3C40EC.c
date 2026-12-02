@@ -9333,6 +9333,9 @@ label_7F3C4854:
     // 7F3C4854: bl      0x7F3C4AA8
     {
             ctx->lr = 0x7F3C4858u;
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C4AA8u), 1)) {
+                goto label_7F3C4858;
+            }
             goto label_7F3C4AA8;
     }
 

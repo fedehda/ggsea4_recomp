@@ -8,6 +8,8 @@ Target actual: **OpenGL 4.5 Core Profile** (migración a **Vulkan** en fase post
 Set-Location "D:\Documents\VSCode\gc-recomp-workspace"
 cmake --build tools/ModernGekko/build --config Release
 cmake --build module_build/build --config Release --target ggsea4_gfx_runtime
+# Incremental rebuild when editing intra-chunk ppc_host_call sites in generated/chunks/:
+cmake --build module_build/build --config Release --target GGSEA4 -j 8
 ```
 *(Si se agregan/renombran archivos en `CMakeLists.txt`, correr antes `cmake -S module_build -B module_build/build`.)*
 
@@ -15,7 +17,10 @@ cmake --build module_build/build --config Release --target ggsea4_gfx_runtime
 - **SIEMPRE** pasar `--max-seconds <N>` (alias `--timeout <N>`); al vencer retorna `EXIT_CODE=2` e imprime `[TIMEOUT]`.
 - **SIEMPRE** redirigir stdout/stderr a un log y filtrar con `Select-String` (nunca volcar miles de líneas al chat).
 - Flags `--auto-skip`, `--test-codec`, `--test-move` y `--legacy-renderer` son estrictamente opt-in.
-- Captura de frames: `--dump-every <N>` (no `--dump-frames`).
+- Captura de frames: `--dump-every <N>` o `--dump-range <inicio> <fin>` (no `--dump-frames`).
+- Aislamiento de guardado: usar `--memcard scratch\empty_mc.raw` para pruebas deterministas de New Game / `area01a` sin tocar `memcardA.raw`.
+- Perfilado detallado: setear `GGSEA4_PERF_DETAIL=1` en `--turbo` para desglose `CPU+Other`/`GX-Dec`/`GL-Other` (desactivado por defecto para evitar overhead de QPC por escritura WGPipe).
+- Runbooks dedicados: [ggsea4-visual-debug](file:///D:/Documents/VSCode/gc-recomp-workspace/.agents/skills/ggsea4-visual-debug/SKILL.md) y [ggsea4-perf-hle](file:///D:/Documents/VSCode/gc-recomp-workspace/.agents/skills/ggsea4-perf-hle/SKILL.md).
 
 ```powershell
 # Smoke perf + boot (sin auto-skip)

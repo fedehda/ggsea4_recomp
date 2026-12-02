@@ -1087,9 +1087,11 @@ bool Ggsea4RenderDevice::SubmitDolphinDraw(const moderngekko::GxDrawPacket& pack
         }
     }
     const bool vs_ubo_changed = need_vs_ubo && !m_vs_ubo_cpu.empty() &&
-                                (!m_vs_ubo_valid || m_last_vs_ubo != m_vs_ubo_cpu);
+                                (!m_vs_ubo_valid || m_last_vs_ubo.size() != m_vs_ubo_cpu.size() ||
+                                 std::memcmp(m_last_vs_ubo.data(), m_vs_ubo_cpu.data(), m_vs_ubo_cpu.size()) != 0);
     const bool ps_ubo_changed = need_ps_ubo && !m_ps_ubo_cpu.empty() &&
-                                (!m_ps_ubo_valid || m_last_ps_ubo != m_ps_ubo_cpu);
+                                (!m_ps_ubo_valid || m_last_ps_ubo.size() != m_ps_ubo_cpu.size() ||
+                                 std::memcmp(m_last_ps_ubo.data(), m_ps_ubo_cpu.data(), m_ps_ubo_cpu.size()) != 0);
 
     const uint32_t vcd_l = (state.cp.size() > 0x50u) ? state.cp[0x50u] : 0u;
     const uint32_t vcd_h = (state.cp.size() > 0x60u) ? state.cp[0x60u] : 0u;
@@ -1211,7 +1213,7 @@ bool Ggsea4RenderDevice::SubmitDolphinDraw(const moderngekko::GxDrawPacket& pack
     }
 
     if (vs_ubo_changed || ps_ubo_changed) {
-        auto upload_ubo = [&](GLuint ubo, GLuint bind_idx, const std::vector<uint8_t>& cpu_buf,
+        auto upload_ubo = [&](GLuint ubo, GLuint bind_idx, std::vector<uint8_t>& cpu_buf,
                               std::vector<uint8_t>& last_buf, bool& valid, GLsizeiptr& cap,
                               uint8_t* mapped, size_t& cursor, size_t& bound_off, GLsizeiptr& bound_sz,
                               std::array<GLsync, 4>& fences) {
@@ -1258,7 +1260,7 @@ bool Ggsea4RenderDevice::SubmitDolphinDraw(const moderngekko::GxDrawPacket& pack
                 }
                 m_glBindBuffer(GL_UNIFORM_BUFFER, 0);
             }
-            last_buf = cpu_buf;
+            last_buf.swap(cpu_buf);
             valid = true;
         };
         if (vs_ubo_changed) {

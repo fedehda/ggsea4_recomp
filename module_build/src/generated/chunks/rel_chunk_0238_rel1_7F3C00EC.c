@@ -8783,6 +8783,9 @@ label_7F3C085C:
     // 7F3C085C: bl      0x7F3C2808
     {
             ctx->lr = 0x7F3C0860u;
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C2808u), 1)) {
+                goto label_7F3C0860;
+            }
             goto label_7F3C2808;
     }
 
@@ -19532,6 +19535,9 @@ label_7F3C1C54:
     ctx->pc = 0x7F3C1C54u;
     // 7F3C1C54: b       0x7F3C1D08
     {
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C1C54u), 1)) {
+                goto label_7F3C1D1C;
+            }
             goto label_7F3C1D08;
     }
 
@@ -21609,6 +21615,9 @@ label_7F3C2044:
     // 7F3C2044: bl      0x7F3C1970
     {
             ctx->lr = 0x7F3C2048u;
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C1970u), 1)) {
+                goto label_7F3C2048;
+            }
             if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {
                 ctx->pc = 0x7F3C1970u;
                 return;
@@ -29345,6 +29354,9 @@ label_7F3C2F64:
 label_7F3C2F68:
     // 7F3C2F68: b       0x7F3C3028
     {
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C2F68u), 1)) {
+                goto label_7F3C3030;
+            }
             goto label_7F3C3028;
     }
 
@@ -30430,6 +30442,9 @@ label_7F3C3188:
 label_7F3C318C:
     // 7F3C318C: b       0x7F3C32B0
     {
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C318Cu), 1)) {
+                goto label_7F3C32B8;
+            }
             goto label_7F3C32B0;
     }
 
@@ -33783,6 +33798,9 @@ label_7F3C385C:
     // 7F3C385C: bl      0x7F3C2B14
     {
             ctx->lr = 0x7F3C3860u;
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C2B14u), 1)) {
+                goto label_7F3C3860;
+            }
             if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {
                 ctx->pc = 0x7F3C2B14u;
                 return;
@@ -35981,6 +35999,9 @@ label_7F3C3CFC:
     // 7F3C3CFC: bl      0x7F3C2B14
     {
             ctx->lr = 0x7F3C3D00u;
+            if (__builtin_expect(ppc_host_call(ctx, 0x7F3C2B14u), 1)) {
+                goto label_7F3C3D00;
+            }
             if (ctx->downcount <= -(s64)DOLRECOMP_C_LOOP_CYCLE_BUDGET) {
                 ctx->pc = 0x7F3C2B14u;
                 return;

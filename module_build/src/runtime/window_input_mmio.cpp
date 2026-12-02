@@ -481,14 +481,16 @@ void present_frame(CPUState* cpu, GfxRuntimeContext* rctx) {
         std::fflush(stdout);
     }
     if (rctx->render_device && rctx->hdc) {
+        static const bool s_perf_detail = (std::getenv("GGSEA4_PERF_DETAIL") != nullptr);
         g_perf.enabled = !rctx->fps_limiter_enabled;
+        g_perf.detail_qpc = g_perf.enabled && s_perf_detail;
         if (g_perf.enabled && g_perf.window_start_qpc == 0) {
             LARGE_INTEGER init_qpc{};
             QueryPerformanceCounter(&init_qpc);
             g_perf.window_start_qpc = static_cast<uint64_t>(init_qpc.QuadPart);
         }
         LARGE_INTEGER prof_pres_t0{};
-        if (g_perf.enabled) QueryPerformanceCounter(&prof_pres_t0);
+        if (g_perf.detail_qpc) QueryPerformanceCounter(&prof_pres_t0);
         rctx->render_device->RenderFrameToWindow(
             cpu,
             rctx->vi_xfb_address,
@@ -550,7 +552,9 @@ void present_frame(CPUState* cpu, GfxRuntimeContext* rctx) {
             std::fflush(stderr);
         }
         if (g_perf.enabled) {
-            g_perf.present_qpc += static_cast<uint64_t>(post_swap_qpc.QuadPart - prof_pres_t0.QuadPart);
+            if (g_perf.detail_qpc) {
+                g_perf.present_qpc += static_cast<uint64_t>(post_swap_qpc.QuadPart - prof_pres_t0.QuadPart);
+            }
             ++g_perf.frames;
             if (g_perf.frames >= 100 && rctx->qpc_freq.QuadPart > 0) {
                 const double freq_ms = static_cast<double>(rctx->qpc_freq.QuadPart) / 1000.0;

@@ -51,6 +51,7 @@ struct RuntimePerfCounters {
     uint64_t frames = 0;
     uint64_t window_start_qpc = 0;
     bool enabled = false;
+    bool detail_qpc = false;
 };
 extern RuntimePerfCounters g_perf;
 
@@ -59,7 +60,7 @@ struct ScopedPerfQpc {
     uint64_t& acc;
     LARGE_INTEGER t0{};
     bool active;
-    explicit ScopedPerfQpc(uint64_t& target) : acc(target), active(g_perf.enabled) {
+    explicit ScopedPerfQpc(uint64_t& target) : acc(target), active(g_perf.detail_qpc) {
         if (active) QueryPerformanceCounter(&t0);
     }
     ~ScopedPerfQpc() {
